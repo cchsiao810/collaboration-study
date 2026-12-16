@@ -148,6 +148,12 @@ const cloudRequested=params.get('cloud')==='1';
 const localOnly=!(cloudRequested && location.protocol==='https:' && params.get('local')!=='1');
 const storageMode=localOnly?'csv_only':'pipe_requested';
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function classifyReceipt(code,body){
+ if(code===201 && body?.message==='Success' && !body.error)return 'stored';
+ if(code===202 && body && body.error===null)return 'queued';
+ if(code===400 && body?.error && body.error!=='FILE_EXISTS')return 'rejected';
+ return 'unknown';
+}
 let uploadStarted=false;
 const jsPsych=initJsPsych({display_element:'experiment',on_finish:async()=>{
  const rows=jsPsych.data.get().values();
@@ -156,22 +162,24 @@ const jsPsych=initJsPsych({display_element:'experiment',on_finish:async()=>{
  }
  if(uploadStarted)return; uploadStarted=true;
  const csv=jsPsych.data.get().csv();
- document.getElementById('experiment').innerHTML=`<div class="jspsych-content"><div class="card"><h1>感謝你的參與！</h1><p>你已完成測試問卷。</p><p id="upload-status" role="status" aria-live="polite"></p><details><summary>研究者驗收工具</summary><p id="file"></p><button id="backup">下載原始CSV備份</button></details></div></div>`;
+ document.getElementById('experiment').innerHTML=`<div class="jspsych-content"><div class="card"><h1>感謝你的參與！</h1><p>你已完成測試問卷。</p><p id="upload-status" role="status" aria-live="polite"></p><details><summary>研究者驗收工具</summary><p id="file"></p><p>Cloud QA R4</p><pre id="upload-diagnostic" style="white-space:pre-wrap"></pre><button id="backup">下載原始CSV備份</button></details></div></div>`;
  document.getElementById('file').textContent=filename;
  document.getElementById('backup').onclick=()=>jsPsych.data.get().localSave('csv',filename);
  const status=document.getElementById('upload-status');
  if(localOnly){status.textContent='本機測試模式：未傳送資料。';return;}
  status.textContent='正在傳送測試資料，請勿關閉頁面。';
- const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),30000);
+ const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),65000);
  try {
   const res=await fetch('https://pipe.jspsych.org/api/data/',{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify({experimentID:CONFIG.experimentId,filename,data:csv}),signal:controller.signal});
-  const result=await res.json();
-  if(!res.ok||result.error||result.success===false||result.success!==true)throw new Error('Submission not explicitly confirmed');
-  status.textContent='DataPipe 已回報傳輸成功。請由研究者確認 Google Drive 檔案。';
- }catch(e){status.textContent='未能確認傳輸成功。請下載 CSV 備份並核對 Google Drive 是否已有同名檔案，勿直接重複提交。';console.error('DataPipe QA submission:',e.message);}
+  let result=null; try {result=await res.json();}catch(_){/* unknown response body */}
+  const outcome=classifyReceipt(res.status,result);
+  document.getElementById('upload-diagnostic').textContent=JSON.stringify({http_status:res.status,outcome,error_code:typeof result?.error==='string'?result.error:null},null,2);
+  status.textContent={stored:'DataPipe 已確認資料儲存成功。請由研究者核對 Google Drive 檔案。',queued:'DataPipe 已接收資料，等待寫入 Google Drive。系統將自動重試，請勿重複提交。',rejected:'DataPipe 拒絕提交。請下載 CSV 備份並由研究者檢查原因，勿直接重複提交。',unknown:'未能確認傳輸結果。請下載 CSV 備份並核對 Google Drive 及 DataPipe 待處理佇列，勿直接重複提交。'}[outcome];
+ }catch(e){status.textContent='未能確認傳輸結果。請下載 CSV 備份並核對 Google Drive 及 DataPipe 待處理佇列，勿直接重複提交。';document.getElementById('upload-diagnostic').textContent=JSON.stringify({outcome:'unknown',exception:e.name});}
+
  finally{clearTimeout(timeout);}
 }});
-jsPsych.data.addProperties({subject_id,version,assignment_method:['A','B'].includes(forced)?'explicit_link':'random_50_50',study_version:CONFIG.studyVersion,copy_version:'v1.2-cloud-qa-r3',data_category:'development_test',study_phase:'DEV_TEST',started_at:new Date().toISOString(),local_only:localOnly,storage_mode:storageMode});
+jsPsych.data.addProperties({subject_id,version,assignment_method:['A','B'].includes(forced)?'explicit_link':'random_50_50',study_version:CONFIG.studyVersion,copy_version:'v1.2-cloud-qa-r4',data_category:'development_test',study_phase:'DEV_TEST',started_at:new Date().toISOString(),local_only:localOnly,storage_mode:storageMode});
 function page(title,text,button='繼續',stage='instructions') {return {type:jsPsychHtmlButtonResponse,stimulus:`<div class="card"><h1>${title}</h1>${text}</div>`,choices:[button],data:{stage}};}
 function form(title,html,stage,extra={},onDone=null){return {type:jsPsychHtmlButtonResponse,choices:[],stimulus:`<div class="card"><h1>${title}</h1><form id="form">${html}<p class="muted">可略過不想回答的題目。</p><button type="submit">繼續</button></form></div>`,data:{stage,...extra},on_load:()=>{const t=performance.now();document.getElementById('form').onsubmit=e=>{e.preventDefault();const fd=new FormData(e.target);const response=Object.fromEntries(fd);for(const key of new Set(fd.keys()))if(key==='M0_B07')response[key]=JSON.stringify(fd.getAll(key));for(const el of e.target.elements)if(el.name&&!(el.name in response))response[el.name]=null;if(onDone)onDone(response);jsPsych.finishTrial({response,...response,rt:Math.round(performance.now()-t)});};}};}
 function scale(key,label,low,high){return `<fieldset><legend>${label}</legend><p class="muted">1＝${low}；7＝${high}</p><div class="scale">${[1,2,3,4,5,6,7].map(n=>`<label>${n}<input type="radio" name="${key}" value="${n}"></label>`).join('')}</div></fieldset>`;}
